@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>로봇 셀 안전 사전검토</title>
+<meta name="claude:search" content="용접 로봇 셀을 설치하기 전에 가상 셀(디지털 트윈)에서 안전 항목을 미리 확인하는 3D 시뮬레이터입니다. 울타리 거리와 높이, 라이트커튼이나 인터록 도어, 로봇 정지 시간을 바꾸면 점검표 판정과 ISO 13855 안전거리 계산이 바로 바뀌고, 작업자 침입 시험을 돌려볼 수 있습니다. 가운데에 공장 바닥 위 로봇 셀 3D 화면, 옆에 판정 도장이 찍힌 점검표가 있습니다. Robot cell safety digital twin, safety distance calculator.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Do+Hyeon&family=IBM+Plex+Sans+KR:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* 배치: 가운데는 공장 바닥 위의 셀, 오른쪽은 스스로 채워지는 점검표, 왼쪽은 셀 조건.
+   색은 안전보건표지 체계를 따른다: 금지 빨강, 경고 노랑, 지시 파랑(조작), 안내 초록. */
+:root {
+  --paper: #EEF1EA;
+  --sheet: #FAFBF7;
+  --ink: #16211B;
+  --muted: #56655D;
+  --rule: #C3CBC2;
+  --rule-soft: #E0E5DD;
+  --sign-blue: #14569E;
+  --sign-red: #C2262B;
+  --sign-yellow: #F2C400;
+  --sign-green: #0B7A4B;
+  --warn-ink: #7A5E00;
+  --on-accent: #FFFFFF;
+  --glyph-ink: #16211B;
+
+  --scene-bg: #DCE3DB;
+  --floor: #7EA58B;
+  --floor-grid: #6F9A7D;
+  --tape: #F2C400;
+  --steel: #8E9A99;
+  --robot: #ECEAE2;
+  --robot-dark: #2F3833;
+  --mesh: #26302B;
+  --worker: #1D4E89;
+  --skin: #DDB08A;
+  --copper: #B46A3C;
+  --bead: #6B3A1C;
+  --zone-op: #14569E;
+  --zone-hz: #C2262B;
+  --zone-max: #55635B;
+
+  --font-display: "Do Hyeon", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif;
+  --font-body: "IBM Plex Sans KR", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --paper: #0F1512; --sheet: #151C18; --ink: #E6ECE5; --muted: #93A39A; --rule: #323E37; --rule-soft: #232C27;
+    --sign-blue: #74B0F4; --sign-red: #F06A64; --sign-green: #45C48D; --warn-ink: #F2C400; --on-accent: #0F1512;
+    --scene-bg: #0B100D; --floor: #2A4435; --floor-grid: #34523F; --steel: #5E6968; --robot: #CFCEC6; --robot-dark: #1B221E;
+    --mesh: #A3AEA7; --worker: #5A93D6; --zone-op: #74B0F4; --zone-hz: #F06A64; --zone-max: #8A988F; --bead: #C9793F;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #0F1512; --sheet: #151C18; --ink: #E6ECE5; --muted: #93A39A; --rule: #323E37; --rule-soft: #232C27;
+  --sign-blue: #74B0F4; --sign-red: #F06A64; --sign-green: #45C48D; --warn-ink: #F2C400; --on-accent: #0F1512;
+  --scene-bg: #0B100D; --floor: #2A4435; --floor-grid: #34523F; --steel: #5E6968; --robot: #CFCEC6; --robot-dark: #1B221E;
+  --mesh: #A3AEA7; --worker: #5A93D6; --zone-op: #74B0F4; --zone-hz: #F06A64; --zone-max: #8A988F; --bead: #C9793F;
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--paper); color: var(--ink);
+  font: 400 14px/1.55 var(--font-body);
+  -webkit-font-smoothing: antialiased;
+}
+h1, h2, h3, p, ul, ol, dl, dd, fieldset, legend { margin: 0; padding: 0; }
+ul, ol { list-style: none; }
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--sign-blue); outline-offset: 2px; }
+
+#app {
+  height: 100%; display: grid;
+  grid-template-columns: 304px minmax(0, 1fr) 408px;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  grid-template-areas: "controls stage head" "controls stage verdict" "controls stage sheet";
+}
+#side { display: contents; }
+#stage { grid-area: stage; position: relative; min-height: 0; background: var(--scene-bg); overflow: hidden; }
+#head { grid-area: head; }
+#verdict { grid-area: verdict; }
+#sheet { grid-area: sheet; overflow-y: auto; }
+#controls { grid-area: controls; overflow-y: auto; border-right: 1px solid var(--rule); }
+#head, #verdict, #sheet { background: var(--sheet); border-left: 1px solid var(--rule); }
+
+/* ---------- 가상 셀 ---------- */
+#view { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+#labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.tag {
+  position: absolute; left: 0; top: 0; white-space: nowrap;
+  font: 500 12px/1.2 var(--font-body); font-variant-numeric: tabular-nums;
+  padding: 3px 7px; border-radius: 3px;
+  background: var(--sheet); color: var(--ink); border: 1px solid var(--rule);
+}
+.tag.fail { background: var(--sign-red); color: #fff; border-color: transparent; }
+.tag.warn { background: var(--sign-yellow); color: #16211B; border-color: transparent; }
+.tag.pass { background: var(--sign-green); color: #fff; border-color: transparent; }
+.hud { position: absolute; display: flex; gap: 8px; align-items: flex-start; }
+.hud.tl { left: 16px; top: 16px; flex-direction: column; }
+.hud.tr { right: 16px; top: 16px; }
+.hud.bl { left: 16px; bottom: 16px; align-items: center; }
+.hud.br { right: 16px; bottom: 16px; }
+
+.seg { display: inline-flex; background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; padding: 2px; gap: 2px; }
+.seg button {
+  border: 0; background: transparent; padding: 5px 10px; border-radius: 4px;
+  font-weight: 500; font-size: 13px; line-height: 1.3; color: var(--muted);
+}
+.seg button:hover { color: var(--ink); }
+.seg button[aria-pressed="true"] { background: var(--sign-blue); color: var(--on-accent); }
+
+.btn {
+  border: 1px solid var(--rule); background: var(--sheet); border-radius: 6px;
+  padding: 7px 12px; font-weight: 500; font-size: 13px; line-height: 1.3;
+}
+.btn:hover { border-color: var(--sign-blue); }
+.btn.primary { background: var(--sign-blue); border-color: var(--sign-blue); color: var(--on-accent); }
+.btn.primary:hover { filter: brightness(1.1); }
+
+.legend {
+  background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px;
+  padding: 8px 10px; display: grid; gap: 4px; font-size: 12px; color: var(--muted);
+}
+.legend li { display: flex; align-items: center; gap: 8px; }
+.legend i { width: 18px; height: 10px; flex: none; border-radius: 2px; }
+.legend .l-op { background: color-mix(in srgb, var(--zone-op) 45%, transparent); }
+.legend .l-hz { height: 0; border-top: 3px solid var(--zone-hz); border-radius: 0; }
+.legend .l-max { height: 0; border-top: 2px solid var(--zone-max); border-radius: 0; }
+
+.readout {
+  background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px;
+  padding: 8px 12px; display: flex; gap: 16px;
+}
+.readout dt { font-size: 11px; color: var(--muted); }
+.readout dd { font: 500 13px/1.3 var(--font-body); font-variant-numeric: tabular-nums; min-width: 7ch; }
+
+#banner {
+  position: absolute; right: 16px; top: 60px;
+  width: min(390px, calc(100% - 32px));
+  background: var(--sheet); border: 1px solid var(--rule); border-left: 6px solid var(--muted); border-radius: 6px;
+  padding: 12px 14px; display: grid; gap: 8px;
+  box-shadow: 0 6px 24px rgb(0 0 0 / .18);
+}
+#banner[hidden] { display: none; }
+#banner[data-status="fail"] { border-left-color: var(--sign-red); }
+#banner[data-status="pass"] { border-left-color: var(--sign-green); }
+#banner h2 { font: 400 20px/1.25 var(--font-display); text-wrap: balance; }
+#banner p { font-size: 13px; color: var(--muted); }
+.timeline { display: grid; grid-template-columns: auto 1fr; gap: 4px 8px; align-items: center; font-size: 12px; }
+.timeline .track { position: relative; height: 16px; background: var(--rule-soft); border-radius: 2px; }
+.timeline .bar { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 2px; min-width: 2px; }
+.timeline .bar.robot { background: var(--sign-blue); }
+.timeline .bar.robot span { position: absolute; left: 0; top: 0; bottom: 0; background: repeating-linear-gradient(135deg, transparent 0 3px, rgb(255 255 255 / .45) 3px 6px); }
+.timeline .bar.person { background: var(--sign-green); }
+.timeline .bar.person.early { background: var(--sign-red); }
+.timeline .cap { grid-column: 2; font: 400 12px/1.3 var(--font-body); color: var(--muted); font-variant-numeric: tabular-nums; }
+
+#nogl { position: absolute; inset: 0; display: grid; place-items: center; padding: 24px; text-align: center; color: var(--muted); }
+#nogl[hidden] { display: none; }
+
+/* ---------- 점검표 ---------- */
+#head { padding: 20px 20px 12px; display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; align-items: center; }
+#head svg { width: 34px; height: 34px; grid-row: span 2; }
+#head h1 { font: 400 28px/1.1 var(--font-display); letter-spacing: .01em; text-wrap: balance; }
+#head p { color: var(--muted); font-size: 13px; }
+
+#verdict {
+  position: sticky; top: 0; z-index: 2;
+  padding: 12px 20px; display: flex; gap: 16px; align-items: center;
+  border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule);
+}
+.stamp {
+  flex: none; width: 76px; height: 76px; border-radius: 50%;
+  display: grid; place-items: center; transform: rotate(-8deg);
+  font: 400 23px/1 var(--font-display);
+  color: var(--stamp); border: 3px solid var(--stamp); box-shadow: inset 0 0 0 2px var(--sheet), inset 0 0 0 3px var(--stamp);
+}
+#verdict[data-state="fail"] { --stamp: var(--sign-red); }
+#verdict[data-state="warn"] { --stamp: var(--warn-ink); }
+#verdict[data-state="pass"] { --stamp: var(--sign-green); }
+#verdict h2 { font: 600 16px/1.35 var(--font-body); text-wrap: balance; }
+.counts { display: flex; gap: 12px; margin-top: 4px; font: 500 13px/1.3 var(--font-body); color: var(--muted); font-variant-numeric: tabular-nums; }
+.counts b { font-weight: 500; color: var(--ink); }
+
+#checks { padding: 0 20px; }
+.check { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 0 12px; padding: 14px 0; border-bottom: 1px solid var(--rule-soft); }
+.mark { display: grid; justify-items: center; gap: 3px; align-content: start; font-size: 11px; font-weight: 600; }
+.mark svg { width: 30px; height: 30px; }
+.check[data-status="fail"] .mark { color: var(--sign-red); }
+.check[data-status="warn"] .mark { color: var(--warn-ink); }
+.check[data-status="pass"] .mark { color: var(--sign-green); }
+.check h3 { font: 600 15px/1.35 var(--font-body); }
+.nums { display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 2px 0 6px; font: 500 13px/1.4 var(--font-body); font-variant-numeric: tabular-nums; }
+.nums .need { color: var(--muted); font-weight: 400; }
+.why { color: var(--muted); font-size: 13px; max-width: 62ch; }
+.fixes { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.fixes .btn { padding: 5px 10px; color: var(--sign-blue); border-color: color-mix(in srgb, var(--sign-blue) 45%, var(--rule)); }
+
+.manual { padding: 16px 20px 4px; }
+.manual h2, #controls h2 { font: 400 19px/1.2 var(--font-display); }
+.manual ul { margin-top: 8px; display: grid; gap: 6px; font-size: 13px; color: var(--muted); }
+.manual li { padding-left: 14px; position: relative; }
+.manual li::before { content: ""; position: absolute; left: 0; top: .62em; width: 6px; height: 6px; border: 1.5px solid var(--muted); }
+.note { padding: 12px 20px 24px; font-size: 12px; color: var(--muted); max-width: 66ch; }
+
+/* ---------- 셀 조건 ---------- */
+#controls { background: var(--paper); padding: 20px 16px 28px; display: grid; gap: 18px; align-content: start; }
+#controls fieldset { border: 0; display: grid; gap: 10px; }
+#controls legend { font-weight: 600; font-size: 13px; padding-bottom: 6px; margin-bottom: 4px; border-bottom: 1px solid var(--rule); width: 100%; }
+.ctl { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; align-items: baseline; }
+.ctl > span { font-size: 13px; }
+.ctl output { font: 500 13px/1.3 var(--font-body); font-variant-numeric: tabular-nums; }
+.ctl input[type="range"] { grid-column: 1 / -1; width: 100%; accent-color: var(--sign-blue); margin: 2px 0; }
+.ctl .seg { grid-column: 1 / -1; justify-self: start; flex-wrap: wrap; }
+.ctl[hidden] { display: none; }
+.toggle { display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; align-items: start; font-size: 13px; }
+.toggle input { margin: 3px 0 0; width: 16px; height: 16px; accent-color: var(--sign-blue); }
+.toggle small { grid-column: 2; color: var(--muted); font-size: 12px; }
+
+/* ---------- 좁은 화면 ---------- */
+@media (max-width: 1239px) {
+  #app { grid-template-columns: minmax(0, 1fr) 408px; grid-template-rows: minmax(0, 1fr); grid-template-areas: "stage side"; }
+  #side { display: block; grid-area: side; overflow-y: auto; background: var(--sheet); border-left: 1px solid var(--rule); }
+  #head, #verdict, #sheet { border-left: 0; }
+  #sheet { overflow: visible; }
+  #controls { overflow: visible; border-right: 0; border-top: 1px solid var(--rule); }
+}
+@media (max-width: 819px) {
+  html, body { height: auto; }
+  #app { display: block; height: auto; }
+  #stage { height: 62vh; min-height: 380px; }
+  #side { overflow: visible; border-left: 0; }
+  .hud.tl, .hud.tr { top: 12px; } .hud.tl { left: 12px; } .hud.tr { right: 12px; }
+  .hud.bl { left: 12px; bottom: 12px; } .hud.br { right: 12px; bottom: 12px; }
+  .legend { display: none; }
+  .readout { padding: 6px 8px; gap: 10px; }
+  .readout div:nth-child(3) { display: none; }
+  #banner { top: 56px; right: 12px; width: calc(100% - 24px); }
+  #head, #verdict, #checks, .manual, .note { padding-left: 16px; padding-right: 16px; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<main id="app">
+  <section id="stage" aria-label="가상 로봇 셀">
+    <canvas id="view" role="img" aria-label="울타리로 둘러싼 용접 로봇 셀의 3D 화면"></canvas>
+    <div id="labels" aria-hidden="true"></div>
+    <p id="nogl" hidden>이 브라우저에서는 3D 화면을 그릴 수 없습니다. 점검표 계산은 그대로 쓸 수 있습니다.</p>
+
+    <div class="hud tl">
+      <div class="seg" id="presets" role="group" aria-label="예시 셀">
+        <button type="button" data-preset="bad" aria-pressed="true">일단 설치한 셀</button>
+        <button type="button" data-preset="good" aria-pressed="false">보완한 셀</button>
+      </div>
+      <ul class="legend" aria-label="바닥 표시 읽는 법">
+        <li><i class="l-op"></i>운전 영역: 프로그램이 실제로 쓰는 공간</li>
+        <li><i class="l-hz"></i>위험 영역 경계: 판정 기준</li>
+        <li><i class="l-max"></i>최대 도달 영역</li>
+      </ul>
+    </div>
+
+    <div class="hud tr">
+      <div class="seg" id="views" role="group" aria-label="보기">
+        <button type="button" data-view="3d" aria-pressed="true">입체</button>
+        <button type="button" data-view="top" aria-pressed="false">평면</button>
+      </div>
+    </div>
+
+    <div id="banner" role="status" hidden></div>
+
+    <div class="hud bl">
+      <button type="button" class="btn" id="play">일시정지</button>
+      <button type="button" class="btn primary" id="intrude">침입 시험</button>
+    </div>
+
+    <dl class="hud br readout">
+      <div><dt>툴 끝 속도</dt><dd id="r-speed">0 mm/s</dd></div>
+      <div><dt>동작</dt><dd id="r-state">이동</dd></div>
+      <div><dt>사이클</dt><dd id="r-cycle">0 s</dd></div>
+    </dl>
+  </section>
+
+  <aside id="side">
+    <header id="head">
+      <svg viewBox="0 0 34 34" aria-hidden="true"><path d="M12 2h10v10h10v10H22v10H12V22H2V12h10z" fill="var(--sign-green)"/></svg>
+      <h1>로봇 셀 안전 사전검토</h1>
+      <p>설치하기 전에 가상 셀에서 먼저 돌려 봅니다.</p>
+    </header>
+
+    <div id="verdict" data-state="fail" aria-live="polite"></div>
+
+    <section id="sheet" aria-label="점검표">
+      <ol id="checks"></ol>
+      <section class="manual">
+        <h2>가상 셀로는 확인할 수 없는 항목</h2>
+        <ul>
+          <li>위험성평가 실시와 기록 (산업안전보건법 제36조, ISO 12100)</li>
+          <li>비상정지 버튼 위치와 안전 기능의 성능 수준 (ISO 13849-1, PL d)</li>
+          <li>교시 모드 속도 250 mm/s 이하, 인에이블 스위치</li>
+          <li>울타리 위나 틈으로 손이 닿는 거리 (ISO 13857)</li>
+          <li>용접 아크 차광막, 흄 배기, 화재 예방</li>
+          <li>정비할 때 전원 차단과 잠금·표지</li>
+        </ul>
+      </section>
+      <p class="note">설치 전 사전검토를 돕는 근사 계산입니다. 로봇 치수와 정지 성능은 예시값이고, 안전거리는 ISO 13855:2010 계산식을 씁니다. 실제 설치는 최신 규격, 제조사 자료, 위험성평가로 확정하세요.</p>
+    </section>
+
+    <form id="controls" aria-label="셀 조건">
+      <h2>셀 조건</h2>
+    </form>
+  </aside>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script src="core.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
